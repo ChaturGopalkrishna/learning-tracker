@@ -404,62 +404,79 @@ function saveEntry(childId, entryId){
 /* ---------------- Speech-to-text (Web Speech API) ---------------- */
 let recognition = null;
 let activeMicBtn = null;
-let activeTextareaId = null;
-
-function getRecognition(){
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR) return null;
-  const r = new SR();
-  r.continuous = true;
-  r.interimResults = true;
-  r.lang = 'en-IN';
-  return r;
-}
+let micStopping = false;
 
 function toggleMic(textareaId, btnEl){
   if(activeMicBtn){ stopMicIfActive(); return; }
-  recognition = getRecognition();
-  if(!recognition){
-    toast('Speech recognition not supported on this browser');
-    return;
-  }
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ toast('Speech recognition not supported on this browser'); return; }
+
   activeMicBtn = btnEl;
-  activeTextareaId = textareaId;
+  micStopping = false;
+
   const ta = document.getElementById(textareaId);
   const statusEl = document.getElementById('micStatus');
-  let baseText = ta.value ? ta.value.trim() + ' ' : '';
-  let finalTranscript = '';
 
   btnEl.classList.add('recording');
   btnEl.textContent = '⏹';
   if(statusEl) statusEl.textContent = 'Listening...';
 
-  recognition.onresult = (event) => {
-    let interim = '';
-    for(let i=event.resultIndex; i<event.results.length; i++){
-      const t = event.results[i][0].transcript;
-      if(event.results[i].isFinal) finalTranscript += t + ' ';
-      else interim += t;
-    }
-    ta.value = (baseText + finalTranscript + interim).trim();
-  };
-  recognition.onerror = (e) => {
-    if(statusEl) statusEl.textContent = e.error === 'no-speech' ? 'No speech detected, still listening...' : '';
-  };
-  recognition.onend = () => {
-    if(activeMicBtn === btnEl){
-      btnEl.classList.remove('recording');
-      btnEl.textContent = '🎤';
-      if(statusEl) statusEl.textContent = '';
-      activeMicBtn = null; activeTextareaId = null;
-    }
-  };
-  recognition.start();
+  function startRecognition(){
+    if(micStopping) return;
+    recognition = new SR();
+    recognition.continuous = false;   // single-shot — avoids Android duplicate-word bug
+    recognition.interimResults = false;
+    recognition.lang = 'en-IN';
+
+    recognition.onresult = (event) => {
+      const heard = event.results[0][0].transcript.trim();
+      if(heard){
+        const current = ta.value.trim();
+        ta.value = current ? current + ' ' + heard : heard;
+      }
+    };
+
+    recognition.onerror = (e) => {
+      if(e.error === 'no-speech' && !micStopping){
+        // silently restart on no-speech so teacher can pause mid-sentence
+        try{ recognition.stop(); }catch(err){}
+      } else if(e.error !== 'aborted'){
+        if(statusEl) statusEl.textContent = '';
+      }
+    };
+
+    recognition.onend = () => {
+      if(!micStopping){
+        // auto-restart so teacher can keep dictating across multiple sentences
+        setTimeout(startRecognition, 150);
+      } else {
+        btnEl.classList.remove('recording');
+        btnEl.textContent = '🎤';
+        if(statusEl) statusEl.textContent = '';
+        activeMicBtn = null;
+      }
+    };
+
+    try{ recognition.start(); }catch(e){}
+  }
+
+  startRecognition();
 }
 
 function stopMicIfActive(){
   if(recognition && activeMicBtn){
-    try{ recognition.stop(); }catch(e){}
+    micStopping = true;
+    try{ recognition.stop(); }catch(e){
+      // if stop throws, manually clean up
+      if(activeMicBtn){
+        activeMicBtn.classList.remove('recording');
+        activeMicBtn.textContent = '🎤';
+        activeMicBtn = null;
+      }
+      const s = document.getElementById('micStatus');
+      if(s) s.textContent = '';
+    }
   }
 }
 
